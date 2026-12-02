@@ -1,3 +1,4 @@
+/* RENTPLAY PH V5 — smart rendering and live status protection */
 /* RENTPLAY PH — image attribute quoting fix V4 (shared Firebase catalog)
 
  * Replace the entire app.js in the firebase-integration branch.
@@ -55,6 +56,8 @@ let catalogReady = false;
 let catalogError = false;
 
 let latestWaitingCounts = {};
+let lastCatalogSignature = null, lastWaitingSignature = null;
+let waitingUnavailable = false;
 let UPCOMING_GAMES = [];
 
 // RENTPLAY-only prices. Key by Firestore document ID OR normalized game title.
@@ -212,6 +215,10 @@ function liveGame(doc) {
 }
 
 function onLiveGames(docs) {
+  const signature = JSON.stringify(docs.map(d => [d.id,d.data()]));
+  if (signature === lastCatalogSignature && !catalogError) return;
+  lastCatalogSignature = signature;
+  document.getElementById("rpCatalogNotice")?.remove();
 
   UPCOMING_GAMES = docs.filter(d => String(d.data().status || "").toLowerCase() === "upcoming").map(d => ({
     ...liveGame(d),
@@ -232,7 +239,10 @@ function applyWaitingCounts() {
 
   for (const game of GAMES) {
 
-    const count = latestWaitingCounts[game.title] || latestWaitingCounts[game.id] || {};
+    const byId = latestWaitingCounts.byId;
+    const primary = byId ? byId[game.id] : (latestWaitingCounts[game.id] || latestWaitingCounts[game.title]);
+    const legacy = latestWaitingCounts.legacy?.[game.title];
+    const count = {trophy:(Number(primary?.trophy)||0)+(Number(legacy?.trophy)||0),nonTrophy:(Number(primary?.nonTrophy)||0)+(Number(legacy?.nonTrophy)||0)};
 
     game.waiting = { trophy: Number(count.trophy) || 0, nonTrophy: Number(count.nonTrophy) || 0 };
     game.requests = game.waiting.trophy + game.waiting.nonTrophy;
@@ -245,6 +255,11 @@ function applyWaitingCounts() {
 
 function onLiveWaitingList(counts) {
 
+  const signature = JSON.stringify(counts);
+  if (signature === lastWaitingSignature && !waitingUnavailable) return;
+  lastWaitingSignature = signature;
+  waitingUnavailable = false;
+  document.getElementById("rpWaitingNotice")?.remove();
   latestWaitingCounts = counts;
 
   applyWaitingCounts();
@@ -271,6 +286,8 @@ function refreshLiveView() {
 
       if (document.querySelector("#rentalSummary")) {
           updateRentalSummary();
+          const indicators = document.querySelectorAll("#modalBody .slot-row .slot span");
+          [updated.trophy,updated.nonTrophy].forEach((available,i)=>{if(indicators[i]){indicators[i].textContent=available?"● Available Now":"● Currently Rented";indicators[i].style.color=available?"#42f5a1":"#ff6974";}});
           const slots = document.querySelectorAll("#modalBody .slot-row .slot b");
           if (slots[0]) slots[0].textContent = "🏆 Trophy · " + (updated.waiting?.trophy ?? 0) + " waiting";
           if (slots[1]) slots[1].textContent = "🎮 Non-Trophy · " + (updated.waiting?.nonTrophy ?? 0) + " waiting";
@@ -286,18 +303,18 @@ window.addEventListener("rentplay:games", event => onLiveGames(event.detail));
 
 window.addEventListener("rentplay:waiting", event => onLiveWaitingList(event.detail));
 
-window.addEventListener("rentplay:error", () => {
-
-  catalogError = true;
-
-  if (!catalogReady) {
-
-    const el = document.querySelector("#emptyState");
-
-    if (el) { el.hidden = false; el.textContent = "Unable to load live games. Please try again later."; }
-
+window.addEventListener("rentplay:error", event => {
+  const waiting = event.detail?.scope === "waiting";
+  if (waiting) waitingUnavailable = true; else catalogError = true;
+  const id = waiting ? "rpWaitingNotice" : "rpCatalogNotice";
+  let notice = document.getElementById(id);
+  if (!notice) {
+    notice = document.createElement("p"); notice.id=id; notice.setAttribute("role","status");
+    notice.style.cssText="padding:12px;color:#ffe0a1;background:#27212a;border-radius:8px;margin:12px 0";
+    document.querySelector(waiting?"#trending":"#games")?.prepend(notice);
   }
-
+  notice.textContent = waiting ? "Waiting-list counts may be outdated or unavailable. Please confirm with our Facebook Page." : "Live availability is temporarily unavailable. Please confirm with our Facebook Page and reload later.";
+  if (!waiting && !catalogReady) renderGames();
 });
 
 const $ = (selector, root = document) =>
@@ -1416,6 +1433,8 @@ async function submitBooking(event) {
   const game = state.currentGame;
   if (!game) return;
   const form = document.querySelector("#bookingForm");
+  if (form?.querySelector('button[type="submit"]')?.disabled) return;
+  if (catalogError) { window.alert("Live availability is unavailable. Please message our Facebook Page directly."); return; }
   if (form && !form.reportValidity()) return;
   const name = document.querySelector("#renterName")?.value.trim();
   const slot = document.querySelector("#rentalSlot")?.value;
@@ -1737,7 +1756,7 @@ function initRentPlay() {
 
   console.log(
 
-    "RENTPLAY PH Cinematic Edition V2 loaded."
+    "RENTPLAY PH V5 loaded."
 
   );
 
@@ -1946,7 +1965,7 @@ function openRentplayUpcomingForm(game, availableDateLabel) {
   overlay.addEventListener("click",e=>{if(e.target===overlay)dismiss();});
   form.addEventListener("submit",async e=>{
     e.preventDefault();
-    if (!form.reportValidity() || !name.value.trim()) return;
+    if (submit.disabled || !form.reportValidity() || !name.value.trim()) return;
     submit.disabled = true;
     submit.textContent = "Saving request…";
     feedback.textContent = "";
